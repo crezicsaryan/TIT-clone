@@ -175,6 +175,52 @@ it in the console.
 
 ---
 
+## Security notes
+
+Reviewed 2026-12-01 with an authenticated-bypass / traversal / CSRF / rate-limit
+pass. What was fixed:
+
+* **Rate-limit bypass via `X-Forwarded-For`.** The limiter keyed on the *first*
+  hop of the header — a value the client controls — so rotating it allowed
+  unlimited password guesses. Proxy headers are now ignored unless
+  `TRUST_PROXY=1` (or the app runs on Vercel), and then the *last* hop is used.
+* **Constant-time comparison** for the panel access key (`timingSafeEqual`).
+* **Security headers**: CSP, `Permissions-Policy`, `X-Robots-Tag: noindex`,
+  on top of the existing `X-Frame-Options: DENY`, `Referrer-Policy`,
+  `nosniff`.
+* **`GET /api/stats`** now requires a panel session; dataset sizes used to be
+  readable without one.
+* **Malformed or oversized bodies** return `400` / `413` instead of `500`.
+* **Static path check** compares against `public/` + separator, so a sibling
+  directory can never match the prefix.
+
+Verified and already sound: session cookies are HMAC-signed (`HttpOnly`,
+`SameSite=Lax`, `Secure` on HTTPS) and a forged one is rejected; panel and admin
+sessions are not interchangeable; admin mutations require the CSRF header;
+`../` traversal is refused; no CORS header is emitted, so browsers block
+cross-origin reads; the upstream key never reaches the browser and is masked in
+the admin console.
+
+Known limitations:
+
+* Sessions and rate-limit counters live in process memory, so on serverless
+  hosts they are per-instance (an attacker can spread guesses across instances).
+* `POST /api/students/detail` needs only an enrollment number: anyone holding
+  the panel key can enumerate dues, receipts and ID cards for any student.
+  `/api/live-profile` additionally requires the date of birth.
+* Student photos are public files on the college's own server, independent of
+  this app.
+* `mustChangePassword` is a prompt, not an enforcement.
+
+### Rotating the panel key
+
+`xoxosb10!` is the upstream key and is widely known — change it. On a host with
+a persistent disk, use **Access & Security → Panel access key**. On Vercel that
+change is lost on the next cold start, so set `PANEL_ACCESS_KEY` in the
+environment instead; it is re-applied on every boot.
+
+---
+
 ## Notes
 
 * Passwords are stored as scrypt hashes; the cookie signing secret comes from

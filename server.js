@@ -46,6 +46,23 @@ if (!bootSettings.upstream.key) {
   console.warn('[boot] UPSTREAM_KEY is not set. Add it to .env — the panel cannot fetch data without it.');
 }
 
+/**
+ * Optional: keep the panel access key in the environment instead of the store.
+ * This is re-applied on every boot, which is what makes the key survive hosts
+ * with an ephemeral filesystem (e.g. Vercel), where admin-console edits are
+ * lost on a cold start.
+ */
+if (process.env.PANEL_ACCESS_KEY) {
+  const wantedKey = String(process.env.PANEL_ACCESS_KEY);
+  const currentHash = bootSettings.access.siteKeyHash;
+  if (wantedKey.length < 6) {
+    console.warn('[boot] PANEL_ACCESS_KEY is shorter than 6 characters — ignoring it.');
+  } else if (!currentHash || !store.verifyPassword(wantedKey, currentHash)) {
+    store.saveSettings({ access: { siteKeyHash: store.hashPassword(wantedKey) } });
+    console.log('[boot] panel access key applied from PANEL_ACCESS_KEY.');
+  }
+}
+
 /** Shown in the startup banner so the operator knows where the password is. */
 const seedHint = adminsExisted
   ? ''
@@ -70,6 +87,14 @@ function randomPassword(length = 16) {
   let out = '';
   for (let i = 0; i < length; i += 1) out += alphabet[bytes[i] % alphabet.length];
   return out;
+}
+
+/** Constant-time string compare, so key checks do not leak length/prefix. */
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a ?? ''));
+  const right = Buffer.from(String(b ?? ''));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -113,9 +138,34 @@ function readBody(req, limit = 1_000_000) {
   });
 }
 
+/**
+ * Trust proxy headers only when we are actually behind one. `x-forwarded-for`
+ * is client-appendable, so trusting it on a directly exposed server lets an
+ * attacker rotate the value and sidestep every IP-based rate limit.
+ */
+const TRUST_PROXY = process.env.TRUST_PROXY === '1' || Boolean(process.env.VERCEL);
+
 function clientIp(req) {
+  if (!TRUST_PROXY) return req.socket.remoteAddress || 'unknown';
+
+  // Vercel's own header is authoritative there.
+  const vercel = req.headers['x-vercel-forwarded-for'];
+  if (vercel) return String(vercel).split(',')[0].trim();
+
+  const real = req.headers['x-real-ip'];
+  if (real) return String(real).trim();
+
   const fwd = req.headers['x-forwarded-for'];
-  if (fwd) return String(fwd).split(',')[0].trim();
+  if (fwd) {
+    // Take the LAST hop: that is the entry our own proxy appended, whereas the
+    // leading entries come from the client and cannot be trusted.
+    const hops = String(fwd)
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (hops.length) return hops[hops.length - 1];
+  }
+
   return req.socket.remoteAddress || 'unknown';
 }
 
@@ -166,7 +216,9 @@ function serveStatic(req, res, pathname) {
   if (rel === '/admin' || rel === '/admin/') rel = '/admin.html';
 
   const target = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!target.startsWith(PUBLIC_DIR)) {
+  // Compare against the directory plus separator so a sibling like
+  // /var/task/public-backup can never match the prefix.
+  if (target !== PUBLIC_DIR && !target.startsWith(PUBLIC_DIR + path.sep)) {
     sendError(res, 403, 'Forbidden');
     return true;
   }
@@ -306,7 +358,7 @@ async function handleSessionLogin(req, res) {
     }
   } else {
     // No custom key: the key the user types must be the upstream key.
-    if (key !== settings.upstream.key) {
+    if (!safeEqual(key, settings.upstream.key)) {
       store.logActivity({ type: 'panel-login-failed', ip, detail: 'Key mismatch' });
       sendError(res, 401, 'Invalid access key. Access denied.');
       return;
@@ -340,6 +392,9 @@ async function handlePanelMe(req, res) {
 }
 
 function handleStats(req, res) {
+  // Dataset sizes are only shown inside the signed-in panel.
+  if (!requirePanel(req, res)) return;
+
   const cacheKey = 'public-stats';
   const cached = store.getCache(cacheKey);
   if (cached) {
@@ -925,6 +980,23 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      // student photos are served from the college's own domain
+      "img-src 'self' data: https:",
+      // inline style attributes and the theme bootstrap script
+      "style-src 'self' 'unsafe-inline'",
+      "script-src 'self' 'unsafe-inline'",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+      "form-action 'self'"
+    ].join('; ')
+  );
 
   try {
     /* ------------------------------ API ------------------------------ */
@@ -999,6 +1071,18 @@ const server = http.createServer(async (req, res) => {
 
     sendError(res, 404, 'Not found.');
   } catch (err) {
+    // Client mistakes must not look like server failures (and must not dump a
+    // stack trace into the log for every malformed request).
+    if (err && err.message === 'Invalid JSON body') {
+      if (!res.headersSent) sendError(res, 400, 'Request body must be valid JSON.');
+      else res.end();
+      return;
+    }
+    if (err && err.message === 'Payload too large') {
+      if (!res.headersSent) sendError(res, 413, 'Request body is too large.');
+      else res.end();
+      return;
+    }
     console.error('[server]', err);
     if (!res.headersSent) sendError(res, 500, 'Internal server error.');
     else res.end();
