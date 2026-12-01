@@ -1,5 +1,7 @@
 # TIT INFO PANEL
 
+**Live:** https://tit-info-panel.vercel.app · **Admin:** https://tit-info-panel.vercel.app/admin
+
 A recreation of the TIT Info Panel — staff directory, student records, fee dues,
 receipts, ID cards, live/library profile and the photo archive — plus a full
 **admin console** to run the whole thing.
