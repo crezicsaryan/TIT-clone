@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+
+# local secrets — never commit
+.env
+.env.*
+!.env.example
+
+# runtime data: settings (contains the upstream key), admin password
+# hashes, activity log, caches and the session signing key
+data/
+*.key
+
+# tooling / scratch
+.workbuddy-ai/
+_ref/
+*.log
+.DS_Store
+Thumbs.db

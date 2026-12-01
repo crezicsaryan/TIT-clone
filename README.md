@@ -1,0 +1,159 @@
+# TIT INFO PANEL
+
+A recreation of the TIT Info Panel — staff directory, student records, fee dues,
+receipts, ID cards, live/library profile and the photo archive — plus a full
+**admin console** to run the whole thing.
+
+Zero runtime dependencies: it runs on plain Node.js (18+) with no `npm install`.
+
+---
+
+## Quick start
+
+```bash
+cp .env.example .env    # then fill in UPSTREAM_KEY
+node server.js
+```
+
+| What | Where |
+| --- | --- |
+| Panel | http://localhost:3000/ |
+| Admin console | http://localhost:3000/admin — also one click from the **Open admin panel** button on the login gate and the **Admin** button in the panel topbar |
+| Admin login | `admin` + the password from `ADMIN_PASSWORD`, or the one printed on first boot |
+| Panel access key | `UPSTREAM_KEY` from your `.env` (until you set a custom key in the admin console) |
+
+Change the admin password right after the first sign-in
+(**Access & Security → Your admin password**).
+
+### Environment variables
+
+All secrets live in `.env` (git-ignored). `.env.example` documents the format.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP port |
+| `HOST` | `0.0.0.0` | Bind address |
+| `UPSTREAM_BASE_URL` | `https://tit-info.vercel.app` | Data source base URL |
+| `UPSTREAM_CLIENT_APP` | `tit-panel-v2` | Value of the `X-Client-App` header, mixed into the request signature |
+| `UPSTREAM_KEY` | — | **Secret.** Key/password used to open a staff session with the upstream API |
+| `ADMIN_PASSWORD` | generated | Seed password for the first `admin` account. If empty, a random one is printed once on first boot |
+| `DATA_DIR` | `./data` | Where settings, admins, logs and caches are stored |
+
+Real environment variables take precedence over `.env`, so the same build runs
+unchanged on a host that injects config (Docker, Vercel, Railway, systemd).
+
+> **Never commit `.env`, `data/` or `*.key`.** `data/settings.json` stores the
+> upstream key and `data/admins.json` stores password hashes — both are in
+> `.gitignore`.
+
+---
+
+## How the data works
+
+Every record comes from the TIT upstream API. That API protects itself with two
+things on each call:
+
+1. a `staff_session` cookie issued by `POST /api/auth/login`, and
+2. an HMAC-SHA256 signature over
+   `METHOD:path:timestamp:nonce:sha256(body):clientApp`, keyed with the
+   `clientKey` returned by the login.
+
+`lib/titapi.js` keeps one authenticated session alive, signs each request, and
+silently re-authenticates when the session expires. **The upstream key never
+reaches the browser** — the browser only ever talks to this server.
+
+```
+browser ──▶ this server (session cookie + signing) ──▶ TIT upstream API
+```
+
+### Endpoints exposed by this server
+
+| Route | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/config` | public | Branding, announcement, enabled modules |
+| `GET /api/stats` | public | Dataset counters (cached 10 min) |
+| `POST /api/session/login` | public | Validate the access key |
+| `POST /api/session/logout` | public | Clear the panel session |
+| `GET /api/session/me` | public | Is the panel session alive? |
+| `GET /api/staff?q=` | panel | Staff directory search |
+| `GET /api/students?q=&page=` | panel | Student directory search |
+| `POST /api/students/detail` | panel | Dues / receipts / ID card / block status for one student |
+| `POST /api/live-profile` | panel | Live record (library, fines, semester) |
+| `GET /api/photos?page=&q=&gender=` | panel | Photo archive |
+| `/api/admin/*` | admin | Console endpoints (CSRF-protected) |
+
+Student detail parts are cached for 2 minutes and block status for 1 minute,
+because the upstream fee endpoints take a couple of seconds each.
+
+---
+
+## Admin console
+
+| Section | What you can do |
+| --- | --- |
+| **Overview** | Sign-ins, searches, record views, failed logins, dataset size, upstream health |
+| **Site & Branding** | Panel name, tagline, logo, accent colour, footer, default theme, login note, announcement banner |
+| **Access & Security** | Set a custom panel access key (or reset to the upstream default), session length, show/hide the **Admin** shortcut in the panel topbar, change your admin password |
+| **Modules** | Turn the staff / students / photos / dues / receipts / ID card / live-profile modules on or off, and set result limits |
+| **Data Source** | Upstream base URL, client app id, API key, connection test |
+| **Administrators** | Add and remove admin accounts |
+| **Activity Log** | Last 400 panel events, clearable |
+
+Changes take effect immediately — the panel reads its config on every page load.
+
+### Access key vs. upstream key
+
+* **Upstream key** (`Data Source`) must match what the TIT API accepts.
+* **Panel access key** (`Access & Security`) is what your visitors type. If you
+  set a custom one, the server keeps using the upstream key behind the scenes,
+  so you can change the visitor password without breaking the data feed.
+
+---
+
+## Project layout
+
+```
+server.js              HTTP server, routing, auth guards, proxy handlers
+lib/titapi.js          Upstream client: login, HMAC signing, retries
+lib/store.js           JSON storage (settings, admins, activity, cache), scrypt hashing
+lib/auth.js            Signed cookie sessions + CSRF tokens
+public/index.html      Panel shell
+public/js/app.js       Panel client (views, drawer, gallery)
+public/admin.html      Admin shell
+public/js/admin.js     Admin client
+public/css/app.css     Design system (light + dark)
+public/css/admin.css   Admin layout
+data/                  Created on first run — settings, admins, logs, cache, secret
+```
+
+---
+
+## Deployment
+
+Any host that can run a long-lived Node process works: Render, Railway, Fly.io,
+a VPS, or `node server.js` behind nginx.
+
+```bash
+PORT=8080 DATA_DIR=/var/lib/tit-info UPSTREAM_KEY=… node server.js
+```
+
+Set the same variables you have in `.env` through the host's environment
+settings (that is safer than uploading the file). Mount `DATA_DIR` on a
+persistent volume so settings and admin accounts survive restarts. Note that
+serverless platforms with a read-only filesystem (Vercel, Netlify Functions)
+need `DATA_DIR` pointed at a writable path or a real database.
+
+Set `ADMIN_PASSWORD` before the first boot if you want to choose the seed
+password yourself; otherwise a random one is printed once, and you can change
+it in the console.
+
+---
+
+## Notes
+
+* Passwords are stored as scrypt hashes; the cookie secret is generated once in
+  `data/secret.key`.
+* Admin mutations require an `X-CSRF-Token` header matching the session.
+* Login attempts are rate limited (10 per 10 minutes per IP for the panel,
+  8 per 10 minutes for the admin console).
+* Only the last 400 activity entries are kept.
