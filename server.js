@@ -97,6 +97,56 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(left, right);
 }
 
+/**
+ * Fields forwarded to the browser for a student record.
+ *
+ * The upstream API returns the whole row, which also carries `studentAadhar`,
+ * `fatherAadhar`, `motherAadhar` and the corresponding document URLs for most
+ * students. The UI never renders any of those, so they are dropped here: a
+ * panel user can open DevTools, and the server should not hand out Aadhaar
+ * numbers just because the upstream payload happens to contain them.
+ */
+const STUDENT_BROWSER_FIELDS = [
+  'sno',
+  'enrollmentNo',
+  'studentId',
+  'studentRefNo',
+  'studentName',
+  'category',
+  'branch',
+  'course',
+  'college',
+  'sch',
+  'gender',
+  'dob',
+  'isIdCard',
+  'lateralEntry',
+  'admittedStatus',
+  'studentStatus',
+  'mobileNo',
+  'studentMobile',
+  'fatherMobile',
+  'motherMobile',
+  'email',
+  'fatherName',
+  'motherName',
+  'localAddress',
+  'permanentAddress',
+  'tenthPercentage',
+  'twelfthPercentage',
+  'studentPhoto',
+  'idCardPic'
+];
+
+function projectStudent(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = {};
+  for (const field of STUDENT_BROWSER_FIELDS) {
+    if (row[field] !== undefined) out[field] = row[field];
+  }
+  return out;
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -481,7 +531,7 @@ async function handleStudentSearch(req, res, url) {
     store.logActivity({ type: 'student-search', ip: clientIp(req), detail: q });
     sendJson(res, 200, {
       success: true,
-      results: data.results || [],
+      results: (data.results || []).map(projectStudent),
       totalMatches: data.totalMatches ?? 0,
       totalRecords: data.totalRecords ?? null,
       page: data.page ?? page,
@@ -601,7 +651,7 @@ async function handleLiveProfile(req, res) {
     store.logActivity({ type: 'live-profile', ip: clientIp(req), detail: enrollmentNo });
     sendJson(res, 200, {
       success: true,
-      student: data.student || null,
+      student: data.student ? projectStudent(data.student) : null,
       liveExtra: data.liveExtra || null
     });
   } catch (err) {

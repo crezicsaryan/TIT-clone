@@ -193,6 +193,10 @@ pass. What was fixed:
 * **Malformed or oversized bodies** return `400` / `413` instead of `500`.
 * **Static path check** compares against `public/` + separator, so a sibling
   directory can never match the prefix.
+* **Student records are projected server-side.** The upstream row also carries
+  `studentAadhar`, `fatherAadhar`, `motherAadhar` and the matching document URLs
+  for most students; the UI never renders them, so `/api/students` and
+  `/api/live-profile` now forward only the ~28 fields the panel displays.
 
 Verified and already sound: session cookies are HMAC-signed (`HttpOnly`,
 `SameSite=Lax`, `Secure` on HTTPS) and a forged one is rejected; panel and admin
@@ -210,6 +214,10 @@ Known limitations:
   `/api/live-profile` additionally requires the date of birth.
 * Student photos are public files on the college's own server, independent of
   this app.
+* The upstream API itself returns Aadhaar numbers and Aadhaar document URLs to
+  anyone holding `UPSTREAM_KEY`. The panel no longer forwards those fields to
+  the browser, but the key holder can still read them straight from the API —
+  that has to be fixed upstream, not here.
 * `mustChangePassword` is a prompt, not an enforcement.
 
 ### Rotating the panel key
