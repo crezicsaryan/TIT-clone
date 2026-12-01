@@ -1005,17 +1005,23 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log('');
-  console.log('  TIT INFO PANEL');
-  console.log(`  Panel : http://localhost:${PORT}/`);
-  console.log(`  Admin : http://localhost:${PORT}/admin`);
-  console.log(`  Admin user: admin${seedHint}`);
-  console.log('');
-  if (adminsExisted) {
-    console.log('  Locked out? Delete data/admins.json and restart to re-seed.');
+// On Vercel there is no long-running process: api/index.js forwards requests
+// straight into the server's "request" listener instead of us binding a port.
+if (process.env.VERCEL) {
+  console.log('[boot] serverless mode — requests are forwarded from api/index.js');
+} else {
+  server.listen(PORT, HOST, () => {
     console.log('');
-  }
-});
+    console.log('  TIT INFO PANEL');
+    console.log(`  Panel : http://localhost:${PORT}/`);
+    console.log(`  Admin : http://localhost:${PORT}/admin`);
+    console.log(`  Admin user: admin${seedHint}`);
+    console.log('');
+    if (adminsExisted) {
+      console.log('  Locked out? Delete data/admins.json and restart to re-seed.');
+      console.log('');
+    }
+  });
+}
 
 module.exports = server;

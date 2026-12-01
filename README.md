@@ -130,6 +130,32 @@ data/                  Created on first run — settings, admins, logs, cache, s
 
 ## Deployment
 
+### Vercel
+
+The repo ships `vercel.json` plus `api/index.js`, which forwards every request
+into the app's `http.Server` (no `listen()` when `VERCEL` is set).
+
+```bash
+vercel --prod
+```
+
+Set these in **Project → Settings → Environment Variables** (or `vercel env add`):
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `UPSTREAM_KEY` | yes | Without it the panel cannot fetch data |
+| `SESSION_SECRET` | yes | 32+ chars. Without it each instance signs cookies differently and logins bounce |
+| `ADMIN_PASSWORD` | recommended | Seed password for the first admin |
+
+**Storage caveat.** Vercel's filesystem is read-only, so the app falls back to
+`/tmp`, which is per-instance and wiped on cold starts. The panel, the data feed
+and the admin login all work, because the admin account is re-seeded from
+`ADMIN_PASSWORD` — but edits made in the admin console (branding, custom access
+key, module toggles) do not survive. For durable settings, run on a host with a
+persistent disk, or swap `lib/store.js` for a database-backed implementation.
+
+### Any Node host
+
 Any host that can run a long-lived Node process works: Render, Railway, Fly.io,
 a VPS, or `node server.js` behind nginx.
 
@@ -139,9 +165,7 @@ PORT=8080 DATA_DIR=/var/lib/tit-info UPSTREAM_KEY=… node server.js
 
 Set the same variables you have in `.env` through the host's environment
 settings (that is safer than uploading the file). Mount `DATA_DIR` on a
-persistent volume so settings and admin accounts survive restarts. Note that
-serverless platforms with a read-only filesystem (Vercel, Netlify Functions)
-need `DATA_DIR` pointed at a writable path or a real database.
+persistent volume so settings and admin accounts survive restarts.
 
 Set `ADMIN_PASSWORD` before the first boot if you want to choose the seed
 password yourself; otherwise a random one is printed once, and you can change
@@ -151,8 +175,8 @@ it in the console.
 
 ## Notes
 
-* Passwords are stored as scrypt hashes; the cookie secret is generated once in
-  `data/secret.key`.
+* Passwords are stored as scrypt hashes; the cookie signing secret comes from
+  `SESSION_SECRET`, or is generated once in `data/secret.key` when unset.
 * Admin mutations require an `X-CSRF-Token` header matching the session.
 * Login attempts are rate limited (10 per 10 minutes per IP for the panel,
   8 per 10 minutes for the admin console).
