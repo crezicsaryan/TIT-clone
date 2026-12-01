@@ -215,9 +215,14 @@ Known limitations:
 * Student photos are public files on the college's own server, independent of
   this app.
 * The upstream API itself returns Aadhaar numbers and Aadhaar document URLs to
-  anyone holding `UPSTREAM_KEY`. The panel no longer forwards those fields to
-  the browser, but the key holder can still read them straight from the API —
-  that has to be fixed upstream, not here.
+  anyone holding `UPSTREAM_KEY`. The panel forwards those fields only when
+  **Admin → Modules → Aadhaar details** is enabled, and masks the numbers until
+  the eye icon is tapped. A key holder can still read them straight from the
+  upstream API — that has to be fixed upstream, not here.
+* The upstream staff endpoint publishes only `id`, `name`, `punch_id` and
+  `role`. There is no staff-detail endpoint, so **View details** shows all
+  fields that actually exist; department, designation and contact details are
+  not available from the data source.
 * `mustChangePassword` is a prompt, not an enforcement.
 
 ### Rotating the panel key

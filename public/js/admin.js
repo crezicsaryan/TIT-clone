@@ -680,6 +680,20 @@
         <button class="btn btn-sm" id="modSave" style="margin-top:16px">Save modules</button>
       </div>
 
+      <div class="card card-pad panel-section">
+        <div class="eyebrow" style="margin-bottom:14px;color:var(--warn)">Sensitive data</div>
+        <div class="switch-row">
+          <div>
+            <div class="name">Show Aadhaar numbers to panel users</div>
+            <div class="desc">
+              Adds student, father and mother Aadhaar (masked, with a reveal button) plus document links to the
+              student drawer. Anyone holding the panel key can read them — leave this off unless staff need it.
+            </div>
+          </div>
+          <button type="button" class="switch ${f.showAadhaar !== false ? 'on' : ''}" id="aadharSwitch" aria-label="Toggle Aadhaar"></button>
+        </div>
+      </div>
+
       <div class="card card-pad" style="max-width:640px">
         <div class="eyebrow" style="margin-bottom:14px">Result limits</div>
         <div class="form-grid">
@@ -700,6 +714,22 @@
       </div>`;
 
     const flags = Object.fromEntries(MODULES.map(([k]) => [k, f[k] !== false]));
+    flags.showAadhaar = f.showAadhaar !== false;
+
+    $('#aadharSwitch').addEventListener('click', async () => {
+      const next = !$('#aadharSwitch').classList.contains('on');
+      $('#aadharSwitch').classList.toggle('on', next);
+      const { ok, data } = await api('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ settings: { features: { showAadhaar: next } } })
+      });
+      if (!ok) {
+        $('#aadharSwitch').classList.toggle('on', !next);
+        return toast(data.message || 'Failed', 'err');
+      }
+      await loadSettings();
+      toast(next ? 'Aadhaar is now shown in the student drawer' : 'Aadhaar hidden', 'ok');
+    });
 
     $$('#modList .switch').forEach((sw) => {
       sw.addEventListener('click', () => {

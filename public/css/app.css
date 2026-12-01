@@ -850,6 +850,50 @@ button, input, select, textarea {
 .dl-val.mono { font-family: var(--font-mono); font-size: 12.5px; }
 .dl-val.is-empty { color: var(--text-faint); font-weight: 400; }
 
+.dl-title {
+  margin: 18px 0 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* Aadhaar rows: masked value + reveal eye + document link */
+.aadhar-val { letter-spacing: 0.06em; }
+.dl-val .aadhar-eye {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0;
+  vertical-align: -5px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--speed) var(--ease);
+}
+.dl-val .aadhar-eye svg { width: 13px; height: 13px; }
+.dl-val .aadhar-eye:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.aadhar-doc {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+.aadhar-doc:hover { text-decoration: none; opacity: 0.8; }
+
 /* table */
 .table-wrap {
   border: 1px solid var(--border);

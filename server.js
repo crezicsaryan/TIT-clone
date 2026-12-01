@@ -138,11 +138,25 @@ const STUDENT_BROWSER_FIELDS = [
   'idCardPic'
 ];
 
-function projectStudent(row) {
+const STUDENT_AADHAR_FIELDS = [
+  'studentAadhar',
+  'studentAadharFile',
+  'fatherAadhar',
+  'fatherAadharFile',
+  'motherAadhar',
+  'motherAadharFile'
+];
+
+function projectStudent(row, includeAadhar = false) {
   if (!row || typeof row !== 'object') return row;
   const out = {};
   for (const field of STUDENT_BROWSER_FIELDS) {
     if (row[field] !== undefined) out[field] = row[field];
+  }
+  if (includeAadhar) {
+    for (const field of STUDENT_AADHAR_FIELDS) {
+      if (row[field] !== undefined) out[field] = row[field];
+    }
   }
   return out;
 }
@@ -529,9 +543,10 @@ async function handleStudentSearch(req, res, url) {
   try {
     const data = await client.searchStudents(q, page, limit);
     store.logActivity({ type: 'student-search', ip: clientIp(req), detail: q });
+    const withAadhar = feature('showAadhaar');
     sendJson(res, 200, {
       success: true,
-      results: (data.results || []).map(projectStudent),
+      results: (data.results || []).map((row) => projectStudent(row, withAadhar)),
       totalMatches: data.totalMatches ?? 0,
       totalRecords: data.totalRecords ?? null,
       page: data.page ?? page,
@@ -651,7 +666,7 @@ async function handleLiveProfile(req, res) {
     store.logActivity({ type: 'live-profile', ip: clientIp(req), detail: enrollmentNo });
     sendJson(res, 200, {
       success: true,
-      student: data.student ? projectStudent(data.student) : null,
+      student: data.student ? projectStudent(data.student, feature('showAadhaar')) : null,
       liveExtra: data.liveExtra || null
     });
   } catch (err) {

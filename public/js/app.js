@@ -14,7 +14,7 @@
     staff: { q: '', results: [], total: 0, loading: false, touched: false },
     students: { q: '', results: [], page: 1, totalPages: 1, total: 0, loading: false, touched: false },
     photos: { q: '', gender: 'all', page: 1, totalPages: 1, total: 0, loading: false, touched: false },
-    drawer: { open: false, student: null, detail: null, tab: 'overview', live: null }
+    drawer: { open: false, kind: 'student', student: null, staff: null, detail: null, tab: 'overview', live: null }
   };
 
   /* ------------------------------ utils ------------------------------ */
@@ -198,6 +198,17 @@
       input.type = input.type === 'password' ? 'text' : 'password';
     });
 
+    // Aadhaar rows are masked by default; the eye toggles the full number.
+    $('#drawerBody').addEventListener('click', (e) => {
+      const btn = e.target.closest('.aadhar-eye');
+      if (!btn) return;
+      const span = btn.parentElement.querySelector('.aadhar-val');
+      if (!span) return;
+      const showing = span.dataset.state === 'full';
+      span.textContent = showing ? span.dataset.masked : span.dataset.full;
+      span.dataset.state = showing ? 'masked' : 'full';
+    });
+
     const me = await api('/api/session/me');
     if (me.data && me.data.authenticated) {
       hideGate();
@@ -323,16 +334,16 @@
       </div>`;
   }
 
-  function staffCard(person) {
+  function staffCard(person, index) {
     return `
-      <button class="person" data-punch="${esc(person.punch_id || '')}" title="Click to copy punch ID">
+      <button class="person" data-idx="${index}" data-punch="${esc(person.punch_id || '')}" title="Open staff details">
         <div class="person-avatar">${esc(initials(person.name))}</div>
         <div class="person-main">
           <div class="person-name" title="${esc(person.name)}">${esc(person.name)}</div>
           <div class="person-meta">${esc(person.punch_id || 'N/A')}</div>
         </div>
         <span class="person-copy" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 18 6-6-6-6"/></svg>
         </span>
       </button>`;
   }
@@ -376,12 +387,8 @@
 
     $$('.person', $('#staffResults')).forEach((btn) => {
       btn.addEventListener('click', () => {
-        const punch = btn.dataset.punch;
-        if (!punch) return;
-        navigator.clipboard.writeText(punch).then(
-          () => toast('Punch ID copied: ' + punch, 'ok'),
-          () => toast('Could not copy', 'err')
-        );
+        const person = state.staff.results[Number(btn.dataset.idx)];
+        if (person) openStaff(person);
       });
     });
   }
@@ -505,8 +512,57 @@
     state.drawer.open = false;
   }
 
+  /**
+   * The upstream API exposes only four fields for a staff member — there is no
+   * staff-detail endpoint (every /api/staff/<id> style path returns 404), so the
+   * drawer shows exactly what the data source has and says so.
+   */
+  function openStaff(person) {
+    if (!person) return;
+    state.drawer.kind = 'staff';
+    state.drawer.staff = person;
+    state.drawer.student = null;
+    state.drawer.parts = {};
+    state.drawer.live = null;
+
+    $('#drawerAvatar').innerHTML = avatar('', person.name);
+    $('#drawerName').textContent = person.name || 'Staff';
+    $('#drawerSub').textContent = person.role || 'Staff';
+
+    $('#drawerBody').innerHTML = `
+      <div class="dl" style="margin-top:4px">
+        ${dlItem('Name', person.name)}
+        ${dlItem('Punch ID', person.punch_id, true)}
+        ${dlItem('Role', person.role)}
+        ${dlItem('Record ID', person.id, true)}
+      </div>
+      <div class="row gap-8" style="margin-top:14px">
+        <button class="btn btn-sm btn-ghost" id="staffCopyBtn" type="button">Copy punch ID</button>
+      </div>
+      <div class="announce" style="margin-top:16px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.1"/></svg>
+        <span>The data source only publishes name, punch ID and role for staff. There is no staff-detail endpoint, so department, designation, contact and joining details are not available.</span>
+      </div>`;
+
+    const copyBtn = $('#staffCopyBtn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        const punch = person.punch_id || '';
+        if (!punch) return toast('No punch ID on this record', 'err');
+        navigator.clipboard.writeText(punch).then(
+          () => toast('Punch ID copied: ' + punch, 'ok'),
+          () => toast('Could not copy', 'err')
+        );
+      });
+    }
+
+    openDrawer();
+  }
+
   async function openStudent(student) {
     if (!student) return;
+    state.drawer.kind = 'student';
+    state.drawer.staff = null;
     state.drawer.student = student;
     state.drawer.parts = {};
     state.drawer.live = null;
@@ -610,6 +666,52 @@
     </div>`;
   }
 
+  /** Aadhaar is masked until the eye is tapped, so it is not on screen by default. */
+  function aadharItem(label, value, fileUrl) {
+    const raw = value === null || value === undefined ? '' : String(value).trim();
+    if (!raw) {
+      return `<div class="dl-item">
+        <div class="dl-key">${esc(label)}</div>
+        <div class="dl-val is-empty">—</div>
+      </div>`;
+    }
+    const digits = raw.replace(/\D/g, '');
+    const masked = digits.length >= 4 ? `XXXX XXXX ${digits.slice(-4)}` : 'XXXX XXXX XXXX';
+    const doc = fileUrl
+      ? `<a class="aadhar-doc" href="${esc(fileUrl)}" target="_blank" rel="noopener noreferrer" title="Open Aadhaar document">doc</a>`
+      : '';
+    return `<div class="dl-item">
+      <div class="dl-key">${esc(label)}</div>
+      <div class="dl-val mono">
+        <span class="aadhar-val" data-full="${esc(raw)}" data-masked="${esc(masked)}">${esc(masked)}</span>
+        <button class="aadhar-eye" type="button" aria-label="Show full number" title="Show / hide">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        ${doc}
+      </div>
+    </div>`;
+  }
+
+  function aadharBlock(s) {
+    const fields = [
+      'studentAadhar',
+      'studentAadharFile',
+      'fatherAadhar',
+      'fatherAadharFile',
+      'motherAadhar',
+      'motherAadharFile'
+    ];
+    const any = fields.some((f) => s[f] && String(s[f]).trim());
+    if (!any) return '';
+    return `
+      <div class="dl-title">Aadhaar</div>
+      <div class="dl">
+        ${aadharItem('Student Aadhaar', s.studentAadhar, s.studentAadharFile)}
+        ${aadharItem('Father Aadhaar', s.fatherAadhar, s.fatherAadharFile)}
+        ${aadharItem('Mother Aadhaar', s.motherAadhar, s.motherAadharFile)}
+      </div>`;
+  }
+
   function loadingBlock(text) {
     return `<div class="card card-pad" style="display:flex;align-items:center;gap:12px">
       <div class="spinner"></div>
@@ -632,6 +734,7 @@
   }
 
   function renderTab() {
+    if (state.drawer.kind !== 'student') return;
     const body = $('#drawerTabBody');
     if (!body) return;
     const s = state.drawer.student;
@@ -675,7 +778,8 @@
         <div class="dl" style="margin-top:8px">
           ${dlItem('Local Address', s.localAddress)}
           ${dlItem('Permanent Address', s.permanentAddress)}
-        </div>`;
+        </div>
+        ${aadharBlock(s)}`;
       return;
     }
 
