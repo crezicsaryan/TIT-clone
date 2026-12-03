@@ -1,0 +1,10 @@
+# Local secrets and runtime data — never upload to a deployment
+.env
+.env.*
+!.env.example
+data/
+*.key
+.workbuddy-ai/
+_ref/
+*.log
+.git/
