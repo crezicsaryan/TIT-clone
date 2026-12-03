@@ -14,6 +14,12 @@
     staff: { q: '', results: [], total: 0, loading: false, touched: false },
     students: { q: '', results: [], page: 1, totalPages: 1, total: 0, loading: false, touched: false },
     photos: { q: '', gender: 'all', page: 1, totalPages: 1, total: 0, loading: false, touched: false },
+    directory: {
+      tab: 'students', page: 1, running: false,
+      students: { records: [], keyIndex: 0, loading: false, done: false },
+      staff: { records: [], keyIndex: 0, loading: false, done: false },
+      filters: { q: '', branch: '', year: '', status: '', course: '' }
+    },
     drawer: { open: false, kind: 'student', student: null, staff: null, detail: null, tab: 'overview', live: null }
   };
 
@@ -309,7 +315,7 @@
   function switchView(view) {
     state.view = view;
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
-    ['staff', 'students', 'live', 'photos'].forEach((v) => {
+    ['staff', 'students', 'directory', 'live', 'photos'].forEach((v) => {
       const el = $('#view-' + v);
       if (el) el.classList.toggle('hidden', v !== view);
     });
@@ -317,6 +323,7 @@
     if (view === 'staff' && !state.staff.touched) renderStaffIdle();
     if (view === 'students' && !state.students.touched) renderStudentIdle();
     if (view === 'photos' && !state.photos.touched) loadPhotos();
+    if (view === 'directory') renderDirectory();
   }
 
   /* ------------------------------ staff ------------------------------ */
@@ -1216,12 +1223,434 @@
     </div></div>`;
   }
 
+  /* ---------------------------- directory ---------------------------- */
+
+  // The upstream serves at most 96 students / 50 staff per request and caps
+  // every query at 200 pages. These partition keys together cover ~58,150 of
+  // the 58,750 student records and most staff records.
+  const STUDENT_KEYS = [
+    '0111','0150','0163','0165','0171','0191','0192','0194','0199','0206','0220',
+    '0507','0537','0544','0545','0548','0567','0568','0613','0818','0863','0902',
+    '16-17STU','17-18STU','18-19STU','19-20STU','20-21STU','21-22STU','22-23STU',
+    '23-24STU','24-25STU','25-26STU','26-27STU',
+    'R10','R11','R12','R13','R14','R15','R16','R17','R18','R19','R20','R21','R22',
+    'R23','R24','R25','R26','R63',
+    'MT01','MT02','MP13','253D','A975','TIT','AMUL','ADMIN','AI0','P02001','M02002',
+    '25400','24276','24175'
+  ];
+  const STAFF_KEYS = 'abcdefghijklmnopqrstuvwxyz0123456789'.split('').concat(
+    Array.from('abcdefghijklmnopqrstuvwxyz', (c) => 'a' + c),
+    ['ab','ac','ad','ba','bh','ch','da','de','ka','ma','pa','ra','sa','sh','si','ta','va','ya','22','227','120','100','50','80']
+  );
+
+  const DIR_DB = 'tit-directory-cache';
+  const DIR_STORE = 'dirs';
+  const DIR_TTL = 12 * 60 * 60 * 1000;
+
+  function dirDbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open(DIR_DB, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(DIR_STORE)) req.result.createObjectStore(DIR_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function dirCacheGet(kind) {
+    try {
+      const db = await dirDbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction(DIR_STORE, 'readonly').objectStore(DIR_STORE).get(kind);
+        q.onsuccess = () => res(q.result || null);
+        q.onerror = () => rej(q.error);
+      });
+    } catch (_) { return null; }
+  }
+
+  async function dirCacheSet(kind, value) {
+    try {
+      const db = await dirDbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction(DIR_STORE, 'readwrite');
+        t.objectStore(DIR_STORE).put(value, kind);
+        t.oncomplete = res;
+        t.onerror = () => rej(t.error);
+      });
+    } catch (_) { /* private browsing — just skip the cache */ }
+  }
+
+  function admissionYear(row) {
+    const e = String(row.enrollmentNo || '');
+    let m = e.match(/^(\d{2})-(\d{2})STU/);
+    if (m) return 2000 + Number(m[1]);
+    m = e.match(/^\d{4}[A-Z]{2}(\d{2})/);
+    if (m) {
+      const y = Number(m[1]);
+      if (y >= 10 && y <= 30) return 2000 + y;
+    }
+    return null;
+  }
+
+  function dirRowKey(row) {
+    return String(row.sno || row.id || row.enrollmentNo || row.punch_id || Math.random());
+  }
+
+  async function bulkFetch(kind, key, page, attempt) {
+    const n = attempt || 0;
+    const { ok, data } = await api(
+      `/api/bulk/${kind}?q=${encodeURIComponent(key)}&page=${page}`
+    );
+    if (ok && data.success) return data;
+    const msg = String(data.message || '');
+    if (/rate limit|too many requests/i.test(msg) && n < 8) {
+      await new Promise((r) => setTimeout(r, 1800 * (n + 1)));
+      return bulkFetch(kind, key, page, n + 1);
+    }
+    throw new Error(msg || 'Could not load records.');
+  }
+
+  function dirShowProgress(show) {
+    const el = $('#dirProgress');
+    if (el) el.hidden = !show;
+  }
+
+  function dirUpdateProgress(kind, detail) {
+    const d = state.directory[kind];
+    const keys = kind === 'staff' ? STAFF_KEYS : STUDENT_KEYS;
+    const pct = Math.round((d.keyIndex / keys.length) * 100);
+    const bar = $('#dirProgressBar');
+    if (bar) bar.style.width = pct + '%';
+    const text = $('#dirProgressText');
+    if (text) {
+      text.textContent = detail ||
+        `Loading ${kind} · ${d.keyIndex}/${keys.length} sources · ${num(d.records.length)} records`;
+    }
+  }
+
+  async function loadDirectory(kind) {
+    const d = state.directory[kind];
+    if (!d || d.loading || d.done) return;
+    const keys = kind === 'staff' ? STAFF_KEYS : STUDENT_KEYS;
+    d.loading = true;
+    dirShowProgress(true);
+    dirUpdateProgress(kind);
+    $('#dirLoadBtn').disabled = true;
+
+    const seen = new Set(d.records.map(dirRowKey));
+    let failedKeys = 0;
+
+    try {
+      for (let ki = d.keyIndex; ki < keys.length; ki++) {
+        if (!state.directory.running) break;
+        const key = keys[ki];
+        let first;
+        try {
+          first = await bulkFetch(kind, key, 1);
+        } catch (err) {
+          failedKeys++;
+          d.keyIndex = ki + 1;
+          continue;
+        }
+        const pages = Math.max(1, Math.min(200, first.totalPages || 1));
+        const add = (rows) => {
+          for (const row of rows || []) {
+            const k = dirRowKey(row);
+            if (!seen.has(k)) { seen.add(k); d.records.push(row); }
+          }
+        };
+        add(first.results);
+
+        // The upstream rate-limits bursts, so keep only four requests in
+        // flight and pause briefly between batches.
+        for (let start = 2; start <= pages; start += 4) {
+          if (!state.directory.running) break;
+          const batch = Array.from({ length: Math.min(4, pages - start + 1) }, (_, i) => start + i);
+          const res = await Promise.all(batch.map((p) => bulkFetch(kind, key, p).catch(() => null)));
+          for (const r of res) if (r) add(r.results);
+          dirUpdateProgress(kind, `Loading ${kind} · source ${ki + 1}/${keys.length} (${key}) · ${num(d.records.length)} records`);
+          if (state.directory.tab === kind) renderDirectory();
+          await new Promise((r) => setTimeout(r, 220));
+        }
+
+        d.keyIndex = ki + 1;
+        dirUpdateProgress(kind);
+        if (ki % 3 === 0) {
+          await dirCacheSet(kind, { records: d.records, loadedAt: Date.now(), keyIndex: d.keyIndex });
+        }
+        if (state.directory.tab === kind) renderDirectory();
+        await new Promise((r) => setTimeout(r, 220));
+      }
+
+      if (!state.directory.running) {
+        d.loading = false;
+        return;
+      }
+      d.done = true;
+      d.loading = false;
+      await dirCacheSet(kind, { records: d.records, loadedAt: Date.now(), keyIndex: d.keyIndex, done: true });
+      dirUpdateProgress(kind, `${kind === 'staff' ? 'Staff' : 'Student'} directory ready · ${num(d.records.length)} records${failedKeys ? ` · ${failedKeys} sources unavailable` : ''}`);
+      setTimeout(() => dirShowProgress(false), 6000);
+    } catch (err) {
+      d.loading = false;
+      toast(err.message || 'Could not load records', 'err');
+    } finally {
+      $('#dirLoadBtn').disabled = false;
+      renderDirectory();
+    }
+  }
+
+  async function initDirectory() {
+    state.directory.running = true;
+    for (const kind of ['students', 'staff']) {
+      const cached = await dirCacheGet(kind);
+      if (cached && Array.isArray(cached.records) && Date.now() - (cached.loadedAt || 0) < DIR_TTL) {
+        state.directory[kind].records = cached.records;
+        state.directory[kind].keyIndex = cached.keyIndex || 0;
+        state.directory[kind].done = Boolean(cached.done);
+      }
+    }
+    updateDirFilters();
+    renderDirectory();
+  }
+
+  function updateDirFilters() {
+    const kind = state.directory.tab;
+    const rows = state.directory[kind].records;
+    const fill = (sel, values, label) => {
+      if (!sel) return;
+      const current = sel.value;
+      sel.innerHTML = `<option value="">${label}</option>` +
+        [...new Set(values)].sort().map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+      sel.value = current;
+    };
+    if (kind === 'students') {
+      fill($('#dirBranch'), rows.map((r) => r.branch).filter(Boolean), 'All branches');
+      fill($('#dirYear'), rows.map((r) => admissionYear(r)).filter(Boolean).map(String), 'All years');
+      fill($('#dirStatus'), rows.map((r) => r.studentStatus).filter(Boolean), 'All statuses');
+      fill($('#dirCourse'), rows.map((r) => r.course).filter(Boolean), 'All courses');
+    } else {
+      fill($('#dirBranch'), rows.map((r) => r.role).filter(Boolean), 'All roles');
+      fill($('#dirYear'), [], 'All years');
+      fill($('#dirStatus'), [], 'All statuses');
+      fill($('#dirCourse'), [], 'All courses');
+    }
+  }
+
+  function dirFilteredRows() {
+    const kind = state.directory.tab;
+    const f = state.directory.filters;
+    let rows = state.directory[kind].records;
+    const eq = (sel, val) => { if (sel) rows = rows.filter((r) => String(val(r) || '') === sel); };
+    if (kind === 'students') {
+      eq(f.branch, (r) => r.branch);
+      eq(f.year, (r) => admissionYear(r));
+      eq(f.status, (r) => r.studentStatus);
+      eq(f.course, (r) => r.course);
+    } else {
+      eq(f.branch, (r) => r.role);
+    }
+    const q = String(f.q || '').trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((r) => [
+        r.studentName, r.name, r.enrollmentNo, r.mobileNo, r.fatherName,
+        r.email, r.punch_id, r.branch
+      ].some((v) => String(v || '').toLowerCase().includes(q)));
+    }
+    return rows;
+  }
+
+  function renderDirectory() {
+    const host = $('#dirResults');
+    if (!host) return;
+    if (!state.directory.lastFilterBuild || Date.now() - state.directory.lastFilterBuild > 2000) {
+      state.directory.lastFilterBuild = Date.now();
+      updateDirFilters();
+    }
+    const kind = state.directory.tab;
+    const d = state.directory[kind];
+    const rows = dirFilteredRows();
+    const per = 100;
+    const pages = Math.max(1, Math.ceil(rows.length / per));
+    state.directory.page = Math.min(state.directory.page || 1, pages);
+    const slice = rows.slice((state.directory.page - 1) * per, state.directory.page * per);
+
+    const chips = $('#dirChips');
+    if (chips) {
+      chips.innerHTML = `<span class="badge badge-accent">${num(rows.length)} shown</span>` +
+        `<span class="badge badge-muted">${num(d.records.length)} loaded</span>`;
+    }
+    const note = $('#dirNote');
+    if (note) {
+      if (!d.records.length) {
+        note.innerHTML = `Press <strong>Load all records</strong> to pull the complete directory from the source. Records are cached in this browser for 12 hours.`;
+      } else if (kind === 'staff') {
+        note.innerHTML = `The source publishes only name, punch ID, role and record ID for staff — no staff photos or contact details exist in the API. All ${num(d.records.length)} retrieved staff records are listed below.`;
+      } else {
+        note.innerHTML = `${num(d.records.length)} of 58,750 student records retrieved. The remaining records cannot be reached because the source caps each query at 200 pages.`;
+      }
+    }
+    const btn = $('#dirLoadBtn');
+    if (btn) {
+      btn.textContent = d.loading ? 'Loading…' : d.done ? 'Refresh records' : d.records.length ? 'Continue loading' : 'Load all records';
+      btn.disabled = d.loading;
+    }
+
+    if (!slice.length) {
+      host.innerHTML = `<div class="card"><div class="empty">
+        <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
+        <div class="empty-title">${d.records.length ? 'No records match these filters' : 'Nothing loaded yet'}</div>
+        <div class="empty-sub">${d.records.length ? 'Try clearing a filter.' : 'Press Load all records to start.'}</div>
+      </div></div>`;
+      return;
+    }
+
+    const body = kind === 'students'
+      ? slice.map((r, i) => {
+          const photo = r.studentPhoto || r.idCardPic || '';
+          const img = photo
+            ? `<img class="dir-thumb" src="${esc(photo)}" loading="lazy" onerror="this.style.display='none'" alt="" />`
+            : `<div class="dir-thumb-empty">—</div>`;
+          return `<tr data-idx="${(state.directory.page - 1) * per + i}">
+            <td>${img}</td>
+            <td class="dir-name">${esc(r.studentName || '—')}</td>
+            <td class="mono">${esc(r.enrollmentNo || '—')}</td>
+            <td>${esc(r.branch || '—')}</td>
+            <td>${admissionYear(r) || '—'}</td>
+            <td>${esc(r.studentStatus || '—')}</td>
+            <td class="mono">${esc(r.mobileNo || '—')}</td>
+          </tr>`;
+        }).join('')
+      : slice.map((r, i) => `<tr data-idx="${(state.directory.page - 1) * per + i}">
+          <td><div class="dir-thumb-empty">${esc(initials(r.name))}</div></td>
+          <td class="dir-name">${esc(r.name || '—')}</td>
+          <td class="mono">${esc(r.punch_id || '—')}</td>
+          <td>${esc(r.role || '—')}</td>
+          <td class="mono">${esc(r.id || '—')}</td>
+        </tr>`).join('');
+
+    const head = kind === 'students'
+      ? '<tr><th>Photo</th><th>Name</th><th>Enrollment</th><th>Branch</th><th>Year</th><th>Status</th><th>Mobile</th></tr>'
+      : '<tr><th>Photo</th><th>Name</th><th>Punch ID</th><th>Role</th><th>Record ID</th></tr>';
+
+    host.innerHTML = `
+      <div class="dir-table-wrap">
+        <table class="dir-table"><thead>${head}</thead><tbody>${body}</tbody></table>
+      </div>
+      <div class="dir-pager">
+        <span>Showing ${num((state.directory.page - 1) * per + 1)}–${num(Math.min(state.directory.page * per, rows.length))} of ${num(rows.length)}</span>
+        <div class="dir-pager-controls">
+          <button class="btn btn-ghost btn-sm" id="dirPrev" ${state.directory.page <= 1 ? 'disabled' : ''}>Previous</button>
+          <button class="btn btn-ghost btn-sm" id="dirNext" ${state.directory.page >= pages ? 'disabled' : ''}>Next</button>
+        </div>
+      </div>`;
+
+    $$('#dirResults tbody tr').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const row = rows[Number(tr.dataset.idx)];
+        if (!row) return;
+        if (kind === 'students') openStudent(row);
+        else openStaff(row);
+      });
+    });
+    const prev = $('#dirPrev'), next = $('#dirNext');
+    if (prev) prev.addEventListener('click', () => { state.directory.page--; renderDirectory(); });
+    if (next) next.addEventListener('click', () => { state.directory.page++; renderDirectory(); });
+  }
+
+  function dirCsvText(rows) {
+    if (!rows.length) return '';
+    const fields = [];
+    const seen = new Set();
+    for (const r of rows) {
+      for (const k of Object.keys(r)) {
+        if (!seen.has(k)) { seen.add(k); fields.push(k); }
+      }
+      if (fields.length > 60) break;
+    }
+    const cell = (v) => {
+      if (v === null || v === undefined) return '';
+      return '"' + String(v).replace(/"/g, '""') + '"';
+    };
+    return [fields.join(','), ...rows.map((r) => fields.map((f) => cell(r[f])).join(','))].join('\r\n');
+  }
+
+  function bindDirectoryEvents() {
+    $$('.dir-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.directory.tab = btn.dataset.dir;
+        state.directory.page = 1;
+        $$('.dir-tab').forEach((b) => b.classList.toggle('active', b === btn));
+        updateDirFilters();
+        renderDirectory();
+      });
+    });
+
+    const f = state.directory.filters;
+    const bind = (sel, key) => {
+      const el = $(sel);
+      if (el) el.addEventListener('input', () => { f[key] = el.value; state.directory.page = 1; renderDirectory(); });
+    };
+    bind('#dirFilter', 'q');
+    bind('#dirBranch', 'branch');
+    bind('#dirYear', 'year');
+    bind('#dirStatus', 'status');
+    bind('#dirCourse', 'course');
+
+    $('#dirLoadBtn').addEventListener('click', () => {
+      const kind = state.directory.tab;
+      const d = state.directory[kind];
+      const keys = kind === 'staff' ? STAFF_KEYS : STUDENT_KEYS;
+      if (d.done && d.keyIndex >= keys.length) {
+        d.done = false;
+        d.records = [];
+        d.keyIndex = 0;
+        state.directory.page = 1;
+        dirCacheSet(kind, { records: [], loadedAt: 0, keyIndex: 0, done: false });
+        updateDirFilters();
+      }
+      state.directory.running = true;
+      loadDirectory(kind);
+    });
+
+    $('#dirCopyBtn').addEventListener('click', async () => {
+      const rows = dirFilteredRows();
+      if (!rows.length) return toast('Nothing to copy', 'err');
+      const kind = state.directory.tab;
+      const cols = kind === 'students'
+        ? ['studentName', 'enrollmentNo', 'branch', 'mobileNo', 'studentPhoto']
+        : ['name', 'punch_id', 'role', 'id'];
+      const text = [cols.join('\t'), ...rows.map((r) => cols.map((c) => String(r[c] ?? '')).join('\t'))].join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(`Copied ${num(rows.length)} rows — use Download CSV for every field`, 'ok');
+      } catch (_) { toast('Could not copy', 'err'); }
+    });
+
+    $('#dirCsvBtn').addEventListener('click', () => {
+      const rows = dirFilteredRows();
+      if (!rows.length) return toast('Nothing to export', 'err');
+      const blob = new Blob(['\ufeff' + dirCsvText(rows)], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tit-${state.directory.tab}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Exported ${num(rows.length)} rows`, 'ok');
+    });
+  }
+
   /* ------------------------------ events ----------------------------- */
 
   function bindEvents() {
     $$('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
+    bindDirectoryEvents();
+    initDirectory();
 
     const staffSearch = debounce(() => runStaffSearch(), 320);
     $('#staffInput').addEventListener('input', (e) => {

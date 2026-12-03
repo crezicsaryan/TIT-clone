@@ -702,6 +702,53 @@ async function handlePhotos(req, res, url) {
   }
 }
 
+/**
+ * Bulk directory pages.
+ *
+ * The upstream serves at most 96 students / 50 staff per request and caps each
+ * query at 200 pages. The browser walks a list of partition keys (enrollment
+ * prefixes) and calls this endpoint for every page. Each page is cached for a
+ * few hours so revisits are cheap and the upstream is not hammered.
+ */
+async function handleBulkPage(req, res, url, kind) {
+  if (!requirePanel(req, res)) return;
+  if (!feature(kind === 'staff' ? 'staff' : 'students')) {
+    return featureBlocked(res, kind === 'staff' ? 'staff' : 'students');
+  }
+
+  const q = String(url.searchParams.get('q') || '').trim().slice(0, 60);
+  if (!q) return sendError(res, 400, 'A partition key is required.');
+  const page = Math.min(200, Math.max(1, Number(url.searchParams.get('page')) || 1));
+  const isStaff = kind === 'staff';
+  const maxLimit = isStaff ? 50 : 96;
+  const limit = Math.min(maxLimit, Math.max(1, Number(url.searchParams.get('limit')) || maxLimit));
+
+  const cacheKey = `bulk:${kind}:${q}:${page}:${limit}`;
+  const cached = store.getCache(cacheKey);
+  if (cached) return sendJson(res, 200, { ...cached, cached: true });
+
+  try {
+    const data = isStaff
+      ? await client.searchStaff(q, limit)
+      : await client.searchStudents(q, page, limit);
+    const results = data.results || [];
+    const payload = {
+      success: true,
+      results: isStaff ? results : results.map((row) => projectStudent(row, feature('showAadhaar'))),
+      totalMatches: data.totalMatches ?? results.length,
+      totalPages: isStaff
+        ? Math.min(200, Math.ceil((data.totalMatches ?? results.length) / limit) || 1)
+        : Math.min(200, data.totalPages || 1),
+      page: data.page ?? page,
+      pageSize: limit
+    };
+    store.setCache(cacheKey, payload, 6 * 60 * 60 * 1000);
+    sendJson(res, 200, payload);
+  } catch (err) {
+    handleUpstreamError(res, err);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Admin handlers                                                      */
 /* ------------------------------------------------------------------ */
@@ -1103,6 +1150,8 @@ const server = http.createServer(async (req, res) => {
       if (pathname === '/api/students/detail' && method === 'POST') return void (await handleStudentDetail(req, res));
       if (pathname === '/api/live-profile' && method === 'POST') return void (await handleLiveProfile(req, res));
       if (pathname === '/api/photos' && method === 'GET') return void (await handlePhotos(req, res, url));
+      if (pathname === '/api/bulk/students' && method === 'GET') return void (await handleBulkPage(req, res, url, 'students'));
+      if (pathname === '/api/bulk/staff' && method === 'GET') return void (await handleBulkPage(req, res, url, 'staff'));
 
       // admin
       if (pathname === '/api/admin/login' && method === 'POST') return void (await handleAdminLogin(req, res));

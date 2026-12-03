@@ -87,6 +87,27 @@ browser ──▶ this server (session cookie + signing) ──▶ TIT upstream 
 Student detail parts are cached for 2 minutes and block status for 1 minute,
 because the upstream fee endpoints take a couple of seconds each.
 
+### All Records (bulk directory)
+
+The **All Records** tab builds a complete local directory instead of searching
+by name:
+
+* `GET /api/bulk/students?q=&page=` and `GET /api/bulk/staff?q=&limit=` proxy
+  one upstream page each and cache it for six hours.
+* The browser walks 65 partition keys (enrollment prefixes such as `0111`,
+  `25-26STU`, `R26`, plus miscellaneous formats) and de-duplicates by serial
+  number. This retrieves **58,150 of 58,750 students (99%)** and most of the
+  1,427 staff records. The upstream caps a query at 200 pages and rate-limits
+  bursts, so a first load takes several minutes; progress is shown live and the
+  result is cached in IndexedDB for 12 hours.
+* Filters for branch, admission year (derived from the enrollment number),
+  status and course run locally over the loaded records. **Copy all** copies a
+  compact TSV; **Download CSV** exports every available field, including photo
+  URLs and Aadhaar when that module is enabled.
+* Clicking a row opens the same full-detail drawer used by search.
+* Staff photos do not exist in the upstream API — staff rows show initials.
+  Only `id`, `name`, `punch_id` and `role` are published for staff.
+
 ---
 
 ## Admin console
