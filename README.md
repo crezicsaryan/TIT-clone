@@ -80,6 +80,7 @@ browser ──▶ this server (session cookie + signing) ──▶ TIT upstream 
 | `GET /api/staff?q=` | panel | Staff directory search |
 | `GET /api/students?q=&page=` | panel | Student directory search |
 | `POST /api/students/detail` | panel | Dues / receipts / ID card / block status for one student |
+| `POST /api/students/attendance` | panel | Live machine attendance (`studentId`, optional `duration=MM-YYYY`) |
 | `POST /api/live-profile` | panel | Live record (library, fines, semester) |
 | `GET /api/photos?page=&q=&gender=` | panel | Photo archive |
 | `/api/admin/*` | admin | Console endpoints (CSRF-protected) |
@@ -107,6 +108,21 @@ by name:
 * Clicking a row opens the same full-detail drawer used by search.
 * Staff photos do not exist in the upstream API — staff rows show initials.
   Only `id`, `name`, `punch_id` and `role` are published for staff.
+
+### Photos and attendance (student drawer)
+
+The student drawer has two extra tabs:
+
+* **Photos** — student, father and mother photos, the ID-card photo, and the
+  student/father/mother Aadhaar card images when that module is enabled.
+  These are the URLs returned in the upstream student record; clicking one
+  opens it full-screen. Missing images are skipped, not fabricated.
+* **Attendance** — overall percentage, present/absent/total days, semester
+  start date, and a day-by-day calendar. Clicking a day shows in/out time and
+  mobile/class counts. Both calls go straight to the original site's
+  `/api/student/attendance/overview` and `/api/student/attendance/month`
+  endpoints; results are cached for three minutes (two for a single month).
+  Admin → Modules → **Attendance calendar** can disable this tab.
 
 ---
 

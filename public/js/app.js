@@ -20,7 +20,10 @@
       staff: { records: [], keyIndex: 0, loading: false, done: false },
       filters: { q: '', branch: '', year: '', status: '', course: '' }
     },
-    drawer: { open: false, kind: 'student', student: null, staff: null, detail: null, tab: 'overview', live: null }
+    drawer: {
+      open: false, kind: 'student', student: null, staff: null, detail: null,
+      tab: 'overview', live: null, attendance: null
+    }
   };
 
   /* ------------------------------ utils ------------------------------ */
@@ -573,6 +576,10 @@
     state.drawer.student = student;
     state.drawer.parts = {};
     state.drawer.live = null;
+    state.drawer.attendance = {
+      loading: false, overview: null, months: {}, monthLoading: {}, error: null,
+      year: null, month: null, selected: null, serverTodayYear: null, serverTodayMonth: null
+    };
     state.drawer.tab = 'overview';
 
     const photo = student.idCardPic || student.studentPhoto;
@@ -601,9 +608,10 @@
     const s = state.drawer.student;
     if (!s) return;
     const f = state.config?.features || {};
-    const tabs = [['overview', 'Overview']];
+    const tabs = [['overview', 'Overview'], ['photos', 'Photos']];
     if (f.dues !== false || f.receipts !== false) tabs.push(['fees', 'Fees']);
     if (f.idCard !== false) tabs.push(['card', 'ID Card']);
+    if (f.attendance !== false) tabs.push(['attendance', 'Attendance']);
     if (f.liveProfile !== false) tabs.push(['library', 'Live / Library']);
 
     $('#drawerBody').innerHTML = `
@@ -740,6 +748,243 @@
     </div>`;
   }
 
+  function usablePhoto(url) {
+    if (!url) return false;
+    const value = String(url).trim();
+    if (!/^https?:\/\//i.test(value)) return false;
+    // The source uses /.jpg, /.png placeholders when a photo is missing.
+    return !/\/\.(jpg|jpeg|png)$/i.test(value);
+  }
+
+  function photoTile(label, url, note) {
+    if (!usablePhoto(url)) return '';
+    return `<button type="button" class="photo-tile" data-photo-url="${esc(url)}"
+        data-photo-label="${esc(label)}" data-photo-note="${esc(note || '')}">
+        <span class="photo-tile-img photo-frame">${avatar(url, label)}</span>
+        <span class="photo-tile-label">${esc(label)}</span>
+        ${note ? `<span class="photo-tile-note">${esc(note)}</span>` : ''}
+      </button>`;
+  }
+
+  function renderPhotosTab(s) {
+    const tiles = [
+      photoTile('Student photo', s.studentPhoto, s.studentName),
+      photoTile('Father photo', s.fatherPhoto, s.fatherName),
+      photoTile('Mother photo', s.motherPhoto, s.motherName),
+      photoTile('ID card photo', s.idCardPic, s.enrollmentNo),
+      photoTile('Student Aadhaar card', s.studentAadharFile, 'Aadhaar document'),
+      photoTile('Father Aadhaar card', s.fatherAadharFile, 'Aadhaar document'),
+      photoTile('Mother Aadhaar card', s.motherAadharFile, 'Aadhaar document')
+    ].filter(Boolean);
+    if (!tiles.length) {
+      return infoBlock('No student, parent or Aadhaar card photos were returned by the source for this record.');
+    }
+    return `<div class="eyebrow" style="margin-bottom:10px">Identity, parents & documents</div>
+      <div class="photo-tiles">${tiles.join('')}</div>
+      <p class="text-xs text-faint" style="margin-top:12px">
+        Images come straight from the TIT source record. Click any photo to enlarge it.
+      </p>`;
+  }
+
+  const attDuration = (year, month) => `${String(month).padStart(2, '0')}-${year}`;
+
+  function attStatus(value) {
+    const raw = String(value || '').trim().toUpperCase();
+    if (raw === 'P') return { kind: 'present', tag: 'P', label: 'Present' };
+    if (raw === 'A') return { kind: 'absent', tag: 'A', label: 'Absent' };
+    if (raw === 'SUNDAY') return { kind: 'holiday', tag: 'Sun', label: 'Sunday' };
+    if (raw === 'HOLIDAY') return { kind: 'holiday', tag: 'Hol', label: 'Holiday' };
+    return { kind: 'none', tag: '—', label: 'No record' };
+  }
+
+  async function loadAttendance() {
+    const s = state.drawer.student;
+    const att = state.drawer.attendance;
+    if (!s || !att || att.loading || att.overview) return;
+    const studentId = String(s.studentId || '').trim();
+    if (!/^\d+$/.test(studentId)) {
+      att.error = 'This record has no numeric student ID, so attendance is unavailable.';
+      if (state.drawer.tab === 'attendance') renderTab();
+      return;
+    }
+    att.loading = true;
+    if (state.drawer.tab === 'attendance') renderTab();
+    const { ok, data } = await api('/api/students/attendance', {
+      method: 'POST',
+      body: JSON.stringify({ studentId })
+    });
+    if (state.drawer.student !== s || state.drawer.attendance !== att) return;
+    att.loading = false;
+    if (!ok || !data.success) {
+      att.error = data.message || 'Could not load attendance from the source.';
+    } else {
+      att.overview = data.overall || null;
+      att.months = data.months || {};
+      const today = data.serverToday;
+      att.year = today && today.year ? Number(today.year) : new Date().getFullYear();
+      att.month = today && today.month ? Number(today.month) : new Date().getMonth() + 1;
+      att.serverTodayYear = att.year;
+      att.serverTodayMonth = att.month;
+    }
+    if (state.drawer.tab === 'attendance') renderTab();
+  }
+
+  async function loadAttendanceMonth(year, month) {
+    const s = state.drawer.student;
+    const att = state.drawer.attendance;
+    if (!s || !att) return;
+    const key = attDuration(year, month);
+    if (att.months[key] !== undefined || att.monthLoading[key]) return;
+    const studentId = String(s.studentId || '').trim();
+    if (!/^\d+$/.test(studentId)) return;
+    att.monthLoading[key] = true;
+    if (state.drawer.tab === 'attendance') renderTab();
+    const { ok, data } = await api('/api/students/attendance', {
+      method: 'POST',
+      body: JSON.stringify({ studentId, duration: key })
+    });
+    if (state.drawer.student !== s || state.drawer.attendance !== att) return;
+    att.monthLoading[key] = false;
+    if (ok && data.success) att.months[key] = data.days || [];
+    if (state.drawer.tab === 'attendance') renderTab();
+  }
+
+  function attendanceHtml() {
+    const att = state.drawer.attendance;
+    if (!att) return loadingBlock('Fetching live attendance from TIT…');
+    if (att.loading && !att.overview) return loadingBlock('Fetching live attendance from TIT…');
+    if (att.error) return errorBlock(att.error);
+    if (!att.overview) return infoBlock('No attendance record was returned for this student.');
+
+    const overall = att.overview;
+    const pct = Number(overall.overallPercentage) || 0;
+    const year = att.year || new Date().getFullYear();
+    const month = att.month || (new Date().getMonth() + 1);
+    const key = attDuration(year, month);
+    const days = att.months[key] || [];
+    const byDay = new Map();
+    for (const d of days) {
+      const n = parseInt(d.date_of_the_month, 10);
+      if (Number.isFinite(n)) byDay.set(n, d);
+    }
+    const present = days.filter((d) => attStatus(d.Machine_Status).kind === 'present').length;
+    const absent = days.filter((d) => attStatus(d.Machine_Status).kind === 'absent').length;
+    const firstDow = new Date(year, month - 1, 1).getDay();
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+      'August', 'September', 'October', 'November', 'December'];
+    const semester = overall.semesterStartDate
+      ? String(overall.semesterStartDate).split(' ')[0]
+      : '';
+    const semParts = semester.split('-').map(Number);
+    const minIndex = semParts.length === 3
+      ? semParts[0] * 12 + semParts[1] - 1
+      : year * 12 + month - 1;
+    const maxIndex = att.serverTodayYear
+      ? att.serverTodayYear * 12 + (att.serverTodayMonth || 1) - 1
+      : year * 12 + month - 1;
+    const currentIndex = year * 12 + month - 1;
+    const loadingMonth = Boolean(att.monthLoading[key]);
+    let cells = '';
+    for (let i = 0; i < firstDow; i += 1) cells += '<div class="att-cell blank"></div>';
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const record = byDay.get(day);
+      const status = attStatus(record && record.Machine_Status);
+      const selected = att.selected && att.selected.key === key && att.selected.day === day;
+      const title = record
+        ? `${day} ${monthNames[month - 1]} ${year}: ${status.label} · in ${record.in_time || '-'} · out ${record.out_time || '-'}`
+        : `${day} ${monthNames[month - 1]} ${year}: ${status.label}`;
+      cells += `<button type="button" class="att-cell ${status.kind}${selected ? ' selected' : ''}"
+        data-att-day="${day}" title="${esc(title)}">
+        <span class="att-day">${day}</span><span class="att-tag">${esc(status.tag)}</span></button>`;
+    }
+
+    let detail = '';
+    if (att.selected && att.selected.key === key) {
+      const r = att.selected.record;
+      const st = attStatus(r && r.Machine_Status);
+      detail = `<div class="att-detail">
+        <div class="row gap-8" style="flex-wrap:wrap;align-items:center">
+          <strong>${att.selected.day} ${monthNames[month - 1]} ${year}</strong>
+          <span class="badge badge-${st.kind === 'present' ? 'success' : st.kind === 'absent' ? 'danger' : 'muted'}">${esc(st.label)}</span>
+        </div>
+        <div class="dl" style="margin-top:8px">
+          ${dlItem('In time', r && r.in_time)}
+          ${dlItem('Out time', r && r.out_time)}
+          ${dlItem('Machine status', r && r.Machine_Status)}
+          ${dlItem('Mobile attendance', r && r.Mobile_AttCount)}
+          ${dlItem('Class attendance', r && r.Class_AttCount)}
+        </div>
+      </div>`;
+    }
+
+    return `
+      <div class="att-summary">
+        <div class="att-pct">
+          <div class="eyebrow">Overall attendance</div>
+          <div class="att-pct-value ${pct >= 75 ? 'good' : pct >= 60 ? 'warn' : 'bad'}">${esc(pct)}<span>%</span></div>
+          <div class="att-bar"><span style="width:${Math.max(0, Math.min(100, pct))}%"></span></div>
+        </div>
+        <div class="att-counts">
+          ${dlItem('Present days', overall.totalPresent)}
+          ${dlItem('Absent days', overall.totalAbsent)}
+          ${dlItem('Total working days', overall.totalDays)}
+          ${dlItem('Semester start', semester)}
+        </div>
+      </div>
+      <div class="att-cal-head">
+        <div class="eyebrow">Attendance calendar · ${monthNames[month - 1]} ${year}</div>
+        <div class="row gap-6">
+          <button type="button" class="btn btn-sm" data-att-nav="-1" ${currentIndex <= minIndex ? 'disabled' : ''} aria-label="Previous month">‹</button>
+          <button type="button" class="btn btn-sm" data-att-nav="1" ${currentIndex >= maxIndex ? 'disabled' : ''} aria-label="Next month">›</button>
+        </div>
+      </div>
+      <div class="att-legend">
+        <span><i class="att-dot present"></i>Present ${present}</span>
+        <span><i class="att-dot absent"></i>Absent ${absent}</span>
+        <span><i class="att-dot holiday"></i>Holiday / Sunday</span>
+        <span><i class="att-dot none"></i>No record</span>
+      </div>
+      ${loadingMonth ? '<div class="att-loading"><span class="spinner"></span> Loading month…</div>' : ''}
+      <div class="att-grid">
+        ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="att-dow">${d}</div>`).join('')}
+        ${cells}
+      </div>
+      ${detail || '<p class="text-xs text-faint" style="margin-top:10px">Click a day to see in/out time and class counts.</p>'}`;
+  }
+
+  function bindAttendanceEvents(body) {
+    const att = state.drawer.attendance;
+    if (!att) return;
+    $$('[data-att-nav]', body).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        let year = att.year;
+        let month = att.month + Number(btn.dataset.attNav);
+        if (month < 1) { month = 12; year -= 1; }
+        if (month > 12) { month = 1; year += 1; }
+        att.year = year;
+        att.month = month;
+        att.selected = null;
+        const key = attDuration(year, month);
+        if (att.months[key] === undefined) loadAttendanceMonth(year, month);
+        else renderTab();
+      });
+    });
+    $$('[data-att-day]', body).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const day = Number(btn.dataset.attDay);
+        const key = attDuration(att.year, att.month);
+        const days = att.months[key] || [];
+        let record = null;
+        for (const d of days) {
+          if (parseInt(d.date_of_the_month, 10) === day) { record = d; break; }
+        }
+        att.selected = { key, day, record };
+        renderTab();
+      });
+    });
+  }
+
   function renderTab() {
     if (state.drawer.kind !== 'student') return;
     const body = $('#drawerTabBody');
@@ -787,6 +1032,18 @@
           ${dlItem('Permanent Address', s.permanentAddress)}
         </div>
         ${aadharBlock(s)}`;
+      return;
+    }
+
+    if (tab === 'photos') {
+      body.innerHTML = renderPhotosTab(s);
+      $$('[data-photo-url]', body).forEach((btn) => {
+        btn.addEventListener('click', () => openLightbox({
+          url: btn.dataset.photoUrl,
+          studentName: btn.dataset.photoLabel,
+          enrollmentNo: btn.dataset.photoNote
+        }));
+      });
       return;
     }
 
@@ -915,6 +1172,20 @@
             ${dlItem('Card Year', card.CardYear, true)}
           </div>
         </div>`;
+      return;
+    }
+
+    if (tab === 'attendance') {
+      if (!state.drawer.attendance) {
+        state.drawer.attendance = {
+          loading: false, overview: null, months: {}, monthLoading: {}, error: null,
+          year: null, month: null, selected: null, serverTodayYear: null, serverTodayMonth: null
+        };
+      }
+      const att = state.drawer.attendance;
+      if (!att.overview && !att.loading && !att.error) loadAttendance();
+      body.innerHTML = attendanceHtml();
+      bindAttendanceEvents(body);
       return;
     }
 

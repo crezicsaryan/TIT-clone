@@ -655,6 +655,7 @@
     ['dues', 'Fee dues', 'Outstanding fee breakdown per student.'],
     ['receipts', 'Fee receipts', 'Payment history per student.'],
     ['idCard', 'ID card record', 'Card details and photo.'],
+    ['attendance', 'Attendance calendar', 'Machine attendance percentage and day-wise calendar.'],
     ['liveProfile', 'Live profile & library', 'Realtime record with library issues and fines.']
   ];
 

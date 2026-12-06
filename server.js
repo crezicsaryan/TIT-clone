@@ -100,11 +100,9 @@ function safeEqual(a, b) {
 /**
  * Fields forwarded to the browser for a student record.
  *
- * The upstream API returns the whole row, which also carries `studentAadhar`,
- * `fatherAadhar`, `motherAadhar` and the corresponding document URLs for most
- * students. The UI never renders any of those, so they are dropped here: a
- * panel user can open DevTools, and the server should not hand out Aadhaar
- * numbers just because the upstream payload happens to contain them.
+ * Aadhaar numbers and document URLs are added separately, and only when the
+ * `showAadhaar` module is enabled in the admin console. Everything else here
+ * is ordinary directory data (including student/parent photos).
  */
 const STUDENT_BROWSER_FIELDS = [
   'sno',
@@ -135,6 +133,8 @@ const STUDENT_BROWSER_FIELDS = [
   'tenthPercentage',
   'twelfthPercentage',
   'studentPhoto',
+  'fatherPhoto',
+  'motherPhoto',
   'idCardPic'
 ];
 
@@ -644,6 +644,66 @@ async function handleStudentDetail(req, res) {
   sendJson(res, 200, result);
 }
 
+/**
+ * Live attendance, proxied straight to the original TIT website API.
+ * Calls with a duration return day records; calls without one return the
+ * semester overview plus every month already known upstream.
+ */
+async function handleStudentAttendance(req, res) {
+  if (!feature('attendance')) return featureBlocked(res, 'attendance');
+  if (!requirePanel(req, res)) return;
+
+  const body = await readBody(req);
+  const studentId = String(body.studentId || '').trim();
+  if (!/^\d+$/.test(studentId)) {
+    sendError(res, 400, 'A numeric student ID is required for attendance.');
+    return;
+  }
+
+  const rawDuration = body.duration === undefined || body.duration === null
+    ? ''
+    : String(body.duration).trim();
+  let duration = '';
+  if (rawDuration) {
+    const match = rawDuration.match(/^(\d{1,2})-(\d{4})$/);
+    if (!match) {
+      sendError(res, 400, 'Attendance duration must be in MM-YYYY format.');
+      return;
+    }
+    const month = Math.max(1, Math.min(12, Number(match[1])));
+    duration = `${String(month).padStart(2, '0')}-${match[2]}`;
+  }
+
+  const cacheKey = `att:${studentId}:${duration || 'overview'}`;
+  const hit = store.getCache(cacheKey);
+  if (hit) {
+    sendJson(res, 200, { success: true, cached: true, ...hit.value });
+    return;
+  }
+
+  try {
+    const data = duration
+      ? await client.attendanceMonth(studentId, duration)
+      : await client.attendanceOverview(studentId);
+    const payload = duration
+      ? { duration, days: data.days || [] }
+      : {
+          overall: data.overall || null,
+          months: data.months || {},
+          serverToday: data.serverToday || null
+        };
+    store.setCache(cacheKey, { value: payload }, duration ? 120000 : 180000);
+    store.logActivity({
+      type: 'attendance',
+      ip: clientIp(req),
+      detail: studentId + (duration ? ` ${duration}` : '')
+    });
+    sendJson(res, 200, { success: true, ...payload });
+  } catch (err) {
+    handleUpstreamError(res, err);
+  }
+}
+
 async function handleLiveProfile(req, res) {
   if (!feature('liveProfile')) return featureBlocked(res, 'liveProfile');
   if (!requirePanel(req, res)) return;
@@ -1148,6 +1208,7 @@ const server = http.createServer(async (req, res) => {
       if (pathname === '/api/staff' && method === 'GET') return void (await handleStaffSearch(req, res, url));
       if (pathname === '/api/students' && method === 'GET') return void (await handleStudentSearch(req, res, url));
       if (pathname === '/api/students/detail' && method === 'POST') return void (await handleStudentDetail(req, res));
+      if (pathname === '/api/students/attendance' && method === 'POST') return void (await handleStudentAttendance(req, res));
       if (pathname === '/api/live-profile' && method === 'POST') return void (await handleLiveProfile(req, res));
       if (pathname === '/api/photos' && method === 'GET') return void (await handlePhotos(req, res, url));
       if (pathname === '/api/bulk/students' && method === 'GET') return void (await handleBulkPage(req, res, url, 'students'));
