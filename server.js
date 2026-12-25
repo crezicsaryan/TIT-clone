@@ -435,8 +435,32 @@ async function handleSessionLogin(req, res) {
     client.session = null;
     await client.login();
   } catch (err) {
-    handleUpstreamError(res, err);
-    return;
+    // The panel key was accepted above. If the upstream deployment is missing
+    // (404 DEPLOYMENT_NOT_FOUND) or unreachable, that is a data-source outage
+    // — not a wrong panel password. Open the panel anyway so the owner is not
+    // locked out; data routes will surface the upstream error honestly until
+    // the feed recovers. An explicit upstream 401/403 still means the feed key
+    // was rejected, so treat that as a refused login.
+    const upstreamMissing = err instanceof UpstreamError && err.status === 404;
+    // Upstream 401/403 means the feed key itself was rejected — treat that as
+    // a real wrong password so the gate still protects the panel.
+    const upstreamDenied =
+      err instanceof UpstreamError && (err.status === 401 || err.status === 403);
+    if (upstreamDenied) {
+      store.logActivity({ type: 'panel-login-failed', ip, detail: 'Upstream rejected feed key' });
+      sendError(res, 400, 'Access key rejected by upstream.', { code: 'UPSTREAM' });
+      return;
+    }
+    console.warn(
+      `[session-login] upstream login failed for ${ip}: ${err.message}` +
+        (upstreamMissing ? ' (upstream deployment missing)' : '') +
+        ' — opening panel with cached settings only.'
+    );
+    store.logActivity({
+      type: 'upstream-unavailable',
+      ip,
+      detail: `Panel opened while upstream login failed: ${err.message}`
+    });
   }
 
   const session = auth.createPanelSession(req, { ip });

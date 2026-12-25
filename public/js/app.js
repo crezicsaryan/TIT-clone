@@ -174,6 +174,15 @@
         $('#gateKey').value = '';
         hideGate();
         enterApp();
+      } else if (data.code === 'UPSTREAM') {
+        // The panel password was right; the data feed refused the server's
+        // key or is temporarily unavailable. Say so instead of blaming the
+        // password, and do not lock the owner out of the panel shell.
+        err.textContent =
+          data.message && data.message !== 'Access key rejected by upstream.'
+            ? data.message
+            : 'Data source is unavailable right now. Your panel password was accepted — please retry in a moment.';
+        err.classList.remove('hidden');
       } else {
         err.textContent = data.message || 'Invalid password. Access denied.';
         err.classList.remove('hidden');
