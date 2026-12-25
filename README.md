@@ -35,7 +35,7 @@ All secrets live in `.env` (git-ignored). `.env.example` documents the format.
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address |
-| `UPSTREAM_BASE_URL` | `https://tit-info.vercel.app` | Data source base URL |
+| `UPSTREAM_BASE_URL` | `https://tit-info-doom.vercel.app` | Data source base URL |
 | `UPSTREAM_CLIENT_APP` | `tit-panel-v2` | Value of the `X-Client-App` header, mixed into the request signature |
 | `UPSTREAM_KEY` | — | **Secret.** Key/password used to open a staff session with the upstream API |
 | `ADMIN_PASSWORD` | generated | Seed password for the first `admin` account. If empty, a random one is printed once on first boot |
