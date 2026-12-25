@@ -442,18 +442,16 @@ async function handleSessionLogin(req, res) {
     // the feed recovers. An explicit upstream 401/403 still means the feed key
     // was rejected, so treat that as a refused login.
     const upstreamMissing = err instanceof UpstreamError && err.status === 404;
-    // Upstream 401/403 means the feed key itself was rejected — treat that as
-    // a real wrong password so the gate still protects the panel.
+    // A 401/403 from the feed's own login means the configured feed key was
+    // rejected (wrong, revoked, or device-locked). The *panel* password was
+    // already checked above, so still open the panel — the data routes will
+    // report the feed problem clearly instead of locking the owner out.
     const upstreamDenied =
       err instanceof UpstreamError && (err.status === 401 || err.status === 403);
-    if (upstreamDenied) {
-      store.logActivity({ type: 'panel-login-failed', ip, detail: 'Upstream rejected feed key' });
-      sendError(res, 400, 'Access key rejected by upstream.', { code: 'UPSTREAM' });
-      return;
-    }
     console.warn(
       `[session-login] upstream login failed for ${ip}: ${err.message}` +
         (upstreamMissing ? ' (upstream deployment missing)' : '') +
+        (upstreamDenied ? ' (upstream rejected the feed key)' : '') +
         ' — opening panel with cached settings only.'
     );
     store.logActivity({
